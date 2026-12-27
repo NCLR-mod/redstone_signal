@@ -1,0 +1,17 @@
+[package]
+name = "redstone_signal"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+horizon-mod-api = { path = "C:/Users/34560/Desktop/Nclr/horizon-latest/crates/horizon-mod-api" }
+
+[workspace]
+exclude = [".horizon"]
+
+[package.metadata.horizon]
+sdk = "69ab572dbd1bf2f2924a424f791014e09d9d0b50"
