@@ -6,12 +6,13 @@
 //!   * 深红的"包边"（宽 0.30 格）在外、亮红的"线芯"（宽 0.17 格）在内，两层
 //!     差不到 0.005 格高，既盖住原版那两像素宽的贴图，又有电缆的立体感；
 //!   * 每格中心一个稍大的方接头，四个方向各铺半格，`up` 再补一段竖起来的线；
-//!   * 通电越高线芯越亮，`power=0` 压成暗红 —— 一眼看出哪段没电。
+//!   * 通电越高越亮：0 级压成暗红，1 级从深红起步，一级一级变亮，15 级是鲜红。
 //!
-//! 数字走 `WorldDrawContext::text`：白色游戏字体、面向镜头、不带黑底、不随距离
-//! 缩小，字的下沿压在电缆接头上，像参考图那样直接画在红石上。
+//! 数字是"躺"在电缆上的像素字：自带的 5×7 点阵按方块贴图的像素格铺成一片平贴
+//! 在电缆面上的白色四边形（和参考图里印在红石上的 0/1 一样），不立起来。字的
+//! "上"指向远离镜头的方向，所以从哪一侧看过去都是正的。
 
-use mod_api::{ClientHost, SubmitCustomGeometryEvent, WorldDepth, WorldQuad, WorldText};
+use mod_api::{ClientHost, SubmitCustomGeometryEvent, WorldDepth, WorldQuad};
 
 use crate::wires::{Wire, MAX_CABLE, MAX_NUMBERS};
 
@@ -25,8 +26,14 @@ const NODE_CORE: f64 = 0.115;
 /// 外层与线芯的高度：原版红石线在方块底往上 1/16（0.015625），这两层都高一点点。
 const Y_OUTER: f64 = 0.0196;
 const Y_CORE: f64 = 0.0232;
+/// 数字比线芯再高一层，平贴在电缆面上，不和线芯抢深度。
+const Y_TEXT: f64 = Y_CORE + 0.0016;
 /// 竖起来那一段往外挪一点，免得和横的贴在一起闪。
 const RISER_OUT: f64 = 0.004;
+/// 一格红石线最多画几个四边形（接头 2 + 四个方向各 4：平铺 2、往上连时再竖 2）。
+const QUADS_PER_WIRE: usize = 18;
+/// 一个数字最多用几个四边形（两位数字，各位拆成若干矩形块，留了富余）。
+const QUADS_PER_NUMBER: usize = 16;
 
 pub fn draw(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
     if !host.on(crate::MOD_ID) || !host.setting_bool("enabled").unwrap_or(true) {
@@ -38,42 +45,47 @@ pub fn draw(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
     } else {
         WorldDepth::Tested
     };
-    let wires = crate::wires::nearest(camera, MAX_CABLE);
+    // 每个视图的四边形容量是所有模组共用的（默认 4096），按剩下的额度安排要先画多少。
+    let usage = event.draw.usage();
+    let mut budget = usage.quad_capacity.saturating_sub(usage.quads) as usize;
+    if budget < QUADS_PER_WIRE {
+        return;
+    }
+    let cable_limit = MAX_CABLE.min(budget / QUADS_PER_WIRE);
+    let wires = crate::wires::nearest(camera, cable_limit);
     if wires.is_empty() {
         return;
     }
 
-    // 电缆：整批提交，容量不够引擎会整批拒掉，所以上面限了格数。
-    let mut quads: Vec<WorldQuad> = Vec::with_capacity(wires.len() * 12);
+    // 电缆：整批提交，容量不够引擎会整批拒掉，所以上面按额度限了格数。
+    let mut quads: Vec<WorldQuad> = Vec::with_capacity(wires.len() * QUADS_PER_WIRE);
     for wire in &wires {
         push_cable(&mut quads, wire, depth);
     }
-    if !quads.is_empty() {
-        let _ = event.draw.quads(&quads);
+    if quads.len() > budget {
+        quads.truncate(budget);
     }
-
-    if !host.setting_bool("numbers").unwrap_or(true) {
+    if quads.is_empty() || event.draw.quads(&quads).is_err() {
         return;
     }
-    // 字号按名字牌字号（1.0）的倍数：1.6 倍约 0.36 格高，和参考图里 0/1 压在电缆上一样大小。
-    let scale = match host.setting_choice("size").unwrap_or(1) {
-        0 => 1.1,
-        2 => 2.2,
-        _ => 1.6,
+    budget = budget.saturating_sub(quads.len());
+
+    if !host.setting_bool("numbers").unwrap_or(true) || budget < QUADS_PER_NUMBER {
+        return;
+    }
+    // 字号：每个字体像素占多少格（原版一个方块贴图 16 像素，1/16 就是一个贴图像素）。
+    let pixel = match host.setting_choice("size").unwrap_or(1) {
+        0 => 0.85 / 16.0,
+        2 => 1.3 / 16.0,
+        _ => 1.0 / 16.0,
     };
-    // 文字是面向镜头的竖牌，9 个字体像素高、以给定点为中心：把字的下沿放在电缆面上
-    // （y + 0.03），中心往上抬半个行高，数字就"立"在每格电缆的接头上，不再飘在半空、
-    // 也不带黑底、不随距离缩小。
-    let lift = 0.03 + 0.1125 * f64::from(scale);
-    // 近的写数字，远的只留电缆。
-    for wire in wires.iter().take(MAX_NUMBERS) {
-        let at = [
-            wire.pos[0] as f64 + 0.5,
-            wire.pos[1] as f64 + lift,
-            wire.pos[2] as f64 + 0.5,
-        ];
-        let text = WorldText::new(at, wire.power.to_string(), 0xFFFF_FFFF, depth).scale(scale);
-        let _ = event.draw.text(&text);
+    let number_limit = MAX_NUMBERS.min(budget / QUADS_PER_NUMBER);
+    let mut digits: Vec<WorldQuad> = Vec::with_capacity(number_limit * QUADS_PER_NUMBER);
+    for wire in wires.iter().take(number_limit) {
+        push_number(&mut digits, wire, camera, pixel, depth);
+    }
+    if !digits.is_empty() {
+        let _ = event.draw.quads(&digits);
     }
 }
 
@@ -196,23 +208,145 @@ fn vquad_x(
     ));
 }
 
-/// 一格的两种颜色：外层包边、内层线芯。0 级压成暗红，1 级以上越亮越红。
-fn colors(power: u8) -> (u32, u32) {
-    if power == 0 {
-        return (0xFF3A_0C0C, 0xFF7E_2222);
+/// 5×7 点阵数字（0～9）。每一行 5 位，最高位是最左边那一列。
+const DIGITS: [[u8; 7]; 10] = [
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110], // 0
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110], // 1
+    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111], // 2
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110], // 3
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010], // 4
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110], // 5
+    [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110], // 6
+    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000], // 7
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110], // 8
+    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110], // 9
+];
+
+/// 把 7 行 5 位的点阵拆成尽量少的矩形（每块一个四边形），返回 (列起, 列止, 行起, 行止)，
+/// 列止、行止都包含在内。
+fn rects(rows: &[u8; 7]) -> Vec<(u8, u8, u8, u8)> {
+    let mut used = [0u8; 7];
+    let mut out = Vec::new();
+    for r in 0..7u8 {
+        for c in 0..5u8 {
+            let bit = 1u8 << (4 - c);
+            if rows[r as usize] & bit == 0 || used[r as usize] & bit != 0 {
+                continue;
+            }
+            // 先往右扩到这一行连续的一段。
+            let mut c1 = c;
+            while c1 + 1 < 5 {
+                let nb = 1u8 << (4 - (c1 + 1));
+                if rows[r as usize] & nb != 0 && used[r as usize] & nb == 0 {
+                    c1 += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut mask = 0u8;
+            for cc in c..=c1 {
+                mask |= 1u8 << (4 - cc);
+            }
+            // 再往下扩：下面每一行这一整段都得是点、且还没被占。
+            let mut r1 = r;
+            while r1 + 1 < 7 {
+                let nr = (r1 + 1) as usize;
+                if rows[nr] & mask == mask && used[nr] & mask == 0 {
+                    r1 += 1;
+                } else {
+                    break;
+                }
+            }
+            for rr in r..=r1 {
+                used[rr as usize] |= mask;
+            }
+            out.push((c, c1, r, r1));
+        }
     }
-    let t = power.min(15) as f32 / 15.0;
-    let outer = mix(0x00_86_10_10, 0x00_BE_18_18, t);
-    let core = mix(0x00_E0_28_28, 0x00_FF_44_44, t);
-    (0xFF00_0000 | outer, 0xFF00_0000 | core)
+    out
 }
 
-fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let t = t.clamp(0.0, 1.0);
-    let channel = |shift: u32| {
-        let x = ((a >> shift) & 0xFF) as f32;
-        let y = ((b >> shift) & 0xFF) as f32;
-        ((x + (y - x) * t).round() as u32).min(0xFF) << shift
+/// 把一格红石线的信号值（0～15）作为平贴的白色像素字铺在电缆接头上。
+fn push_number(
+    quads: &mut Vec<WorldQuad>,
+    wire: &Wire,
+    camera: [f64; 3],
+    pixel: f64,
+    depth: WorldDepth,
+) {
+    let power = wire.power.min(15);
+    let tens = power / 10;
+    let ones = power % 10;
+    let glyphs: [u8; 2] = if tens > 0 { [tens, ones] } else { [ones, 0] };
+    let count: usize = if tens > 0 { 2 } else { 1 };
+    // 一位宽 5、两位宽 11（中间空 1 列）。
+    let width_px = 6.0 * count as f64 - 1.0;
+    let half = width_px / 2.0;
+
+    let cx = wire.pos[0] as f64 + 0.5;
+    let cz = wire.pos[2] as f64 + 0.5;
+    let y = wire.pos[1] as f64 + Y_TEXT;
+
+    // 文字方向：'上'指向远离镜头的水平方向（镜头→线的方向），'右'是它的右手边。
+    // 这样不论从哪一侧俯看，数字都是正着的，而且始终平躺在地上。
+    let mut fx = cx - camera[0];
+    let mut fz = cz - camera[2];
+    let len = (fx * fx + fz * fz).sqrt();
+    if len < 1e-4 {
+        fx = 0.0;
+        fz = -1.0;
+    } else {
+        fx /= len;
+        fz /= len;
+    }
+    let (ux, uz) = (fx, fz);
+    let (rx, rz) = (-fz, fx);
+
+    let corner = |dx: f64, du: f64| -> [f64; 3] {
+        [cx + (rx * dx + ux * du) * pixel, y, cz + (rz * dx + uz * du) * pixel]
     };
-    channel(16) | channel(8) | channel(0)
+
+    for g in 0..count {
+        let glyph = &DIGITS[glyphs[g] as usize];
+        let x0 = g as f64 * 6.0 - half;
+        for (c0, c1, r0, r1) in rects(glyph) {
+            // 像素列 c 的中心在 c + 0.5；行 0 在最上面，对应"上"方向 +3 格像素。
+            let dx0 = x0 + c0 as f64 - 0.5;
+            let dx1 = x0 + c1 as f64 + 0.5;
+            let du_hi = 3.5 - r0 as f64;
+            let du_lo = 3.5 - (r1 as f64 + 1.0);
+            quads.push(WorldQuad::new(
+                [
+                    corner(dx0, du_hi),
+                    corner(dx0, du_lo),
+                    corner(dx1, du_lo),
+                    corner(dx1, du_hi),
+                ],
+                0xFFFF_FFFF,
+                depth,
+            ));
+        }
+    }
+}
+
+/// 一格的两种颜色：外层包边、内层线芯。
+///
+/// 参考图那套"越通电越亮"的观感：0 级是很暗的暗红，1 级从深红起步，之后每级都
+/// 明显亮一截，15 级是鲜红。外层包边按内层同比例压暗，整条线一起渐变。
+fn colors(power: u8) -> (u32, u32) {
+    let g = if power == 0 {
+        0.26
+    } else {
+        let t = (power.min(15) as f32 - 1.0) / 14.0;
+        0.36 + 0.64 * t.powf(0.9)
+    };
+    let r = (255.0 * g).round().clamp(0.0, 255.0) as u32;
+    let gr = (70.0 * g).round().clamp(0.0, 255.0) as u32;
+    let b = (56.0 * g).round().clamp(0.0, 255.0) as u32;
+    let core = 0xFF00_0000 | (r << 16) | (gr << 8) | b;
+    let outer = 0xFF00_0000
+        | ((r * 55 / 100) << 16)
+        | ((gr * 55 / 100) << 8)
+        | (b * 55 / 100);
+    (outer, core)
 }
