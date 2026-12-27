@@ -48,8 +48,8 @@ impl Hooks for RedstoneSignal {
             ),
         );
         let _ = r.register_setting(
-            SettingSpec::choice("range", "显示半径", ["8 格", "12 格", "16 格"], 1).tooltip(
-                "以自己为中心扫描红石线的半径（上下各 8 格）。半径越大覆盖越广，读方块状态也越费一点；红石线路一般都在身边，12 格够用。",
+            SettingSpec::choice("range", "显示半径", ["12 格", "24 格", "32 格", "48 格"], 2).tooltip(
+                "以自己为中心扫描红石线的半径（上下各 8 格）。超出半径的红石线看不到，会显示回原版红石；默认 32 格，站得远也能看到电缆。半径越大覆盖越广，读方块状态也越费一点。",
             ),
         );
         let _ = r.register_setting(

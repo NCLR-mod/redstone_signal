@@ -30,10 +30,23 @@ const FULL_IDLE_MS: u64 = 500;
 /// 已找到的红石线重读间隔。
 const INC_MS: u64 = 50;
 
-/// 电缆最多画多少格：不往实际上限（4096 个四边形）上撞，留足数字与背景的余量。
-pub const MAX_CABLE: usize = 200;
-/// 最近多少格红石线写数字。
-pub const MAX_NUMBERS: usize = 80;
+/// 电缆最多画多少格：优先占 3/4 的四边形额度，实际按每格画出来的数量动态收口。
+pub const MAX_CABLE: usize = 800;
+/// 最近多少格红石线写数字（数字比电缆贵，吃剩下的额度）。
+pub const MAX_NUMBERS: usize = 300;
+
+/// 宿主每次 `client_block_states` 最多读 65,536 个位置，这里留一点余量分批读。
+const READ_BATCH: usize = 60_000;
+
+/// 显示半径选项 → 格数。0=12 格，1=24 格，2=32 格，3=48 格。
+pub fn radius_of(choice: u32) -> i32 {
+    match choice {
+        0 => 12,
+        1 => 24,
+        2 => 32,
+        _ => 48,
+    }
+}
 
 /// 一格红石线。
 #[derive(Clone, Copy)]
@@ -80,7 +93,7 @@ impl Cache {
             last_full: 0,
             last_read: 0,
             anchor: [i32::MIN, i32::MIN, i32::MIN],
-            radius: 12,
+            radius: 32,
             full_done: false,
         }
     }
@@ -116,11 +129,7 @@ pub fn tick(host: &mut dyn ClientHost) {
     let Some(at) = player.entity().position(host) else {
         return;
     };
-    let radius = match host.setting_choice("range").unwrap_or(1) {
-        0 => 8,
-        2 => 16,
-        _ => 12,
-    };
+    let radius = radius_of(host.setting_choice("range").unwrap_or(2));
     let now = host.millis();
     let dirty = DIRTY.swap(false, Ordering::Relaxed);
     let anchor = [
@@ -132,9 +141,11 @@ pub fn tick(host: &mut dyn ClientHost) {
     // 决定这一次是全量重扫，还是只重读已经找到的那些格。
     let positions = {
         let mut cache = lock();
-        let moved = (anchor[0] - cache.anchor[0]).abs() > 2
-            || (anchor[1] - cache.anchor[1]).abs() > 2
-            || (anchor[2] - cache.anchor[2]).abs() > 2;
+        // 玩家挪出半径的 1/4 才重扫整片：近处 3/4 半径以内始终有缓存覆盖，走两步不用反复重扫。
+        let step = (radius / 4).max(2);
+        let moved = (anchor[0] - cache.anchor[0]).abs() > step
+            || (anchor[1] - cache.anchor[1]).abs() > step
+            || (anchor[2] - cache.anchor[2]).abs() > step;
         let gap_ok = now.saturating_sub(cache.last_full) >= FULL_GAP_MS;
         let full = (dirty && gap_ok)
             || !cache.full_done
@@ -165,11 +176,16 @@ pub fn tick(host: &mut dyn ClientHost) {
     if positions.is_empty() {
         return;
     }
-    let Some(ids) = host.client_block_states(&positions) else {
-        return;
-    };
-    if ids.len() != positions.len() {
-        return;
+    // 一次全量读数可能超过宿主单次 65,536 个位置的上限，分批读完再拼起来。
+    let mut ids: Vec<Option<u32>> = Vec::with_capacity(positions.len());
+    for batch in positions.chunks(READ_BATCH) {
+        let Some(part) = host.client_block_states(batch) else {
+            return;
+        };
+        if part.len() != batch.len() {
+            return;
+        }
+        ids.extend(part);
     }
 
     // 没见过的 id 先解析一次。

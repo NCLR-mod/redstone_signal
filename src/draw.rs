@@ -48,30 +48,33 @@ pub fn draw(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
     };
     // 每个视图的四边形容量是所有模组共用的（默认 4096），按剩下的额度安排要先画多少。
     let usage = event.draw.usage();
-    let mut budget = usage.quad_capacity.saturating_sub(usage.quads) as usize;
+    let budget = usage.quad_capacity.saturating_sub(usage.quads) as usize;
     if budget < QUADS_PER_WIRE {
         return;
     }
-    let cable_limit = MAX_CABLE.min(budget / QUADS_PER_WIRE);
-    let wires = crate::wires::nearest(camera, cable_limit);
+    // 电缆最多先吃 3/4 的额度，剩下的留给最近几格线上的数字；电缆按实际画出来的四边形数
+    // 动态收口（直线上一般 6 个，拐角多一点），比按最坏情况估能多画好几倍的红石线。
+    let cable_budget = budget - budget / 4;
+    let wires = crate::wires::nearest(camera, MAX_CABLE);
     if wires.is_empty() {
         return;
     }
 
-    // 电缆：整批提交，容量不够引擎会整批拒掉，所以上面按额度限了格数。
-    let mut quads: Vec<WorldQuad> = Vec::with_capacity(wires.len() * QUADS_PER_WIRE);
+    let mut quads: Vec<WorldQuad> = Vec::with_capacity((wires.len() * 6).min(cable_budget));
     for wire in &wires {
+        let before = quads.len();
         push_cable(&mut quads, wire, depth);
-    }
-    if quads.len() > budget {
-        quads.truncate(budget);
+        if quads.len() > cable_budget {
+            // 这一格画不下就不画（不截半格），后面更远的也不看了。
+            quads.truncate(before);
+            break;
+        }
     }
     if quads.is_empty() || event.draw.quads(&quads).is_err() {
         return;
     }
-    budget = budget.saturating_sub(quads.len());
-
-    if !host.setting_bool("numbers").unwrap_or(true) || budget < QUADS_PER_NUMBER {
+    let number_budget = budget.saturating_sub(quads.len());
+    if !host.setting_bool("numbers").unwrap_or(true) || number_budget < QUADS_PER_NUMBER {
         return;
     }
     // 字号：每个字体像素占多少格（原版一个方块贴图 16 像素，1/16 就是一个贴图像素）。
@@ -80,10 +83,18 @@ pub fn draw(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
         2 => 0.9 / 16.0,
         _ => 0.7 / 16.0,
     };
-    let number_limit = MAX_NUMBERS.min(budget / QUADS_PER_NUMBER);
-    let mut digits: Vec<WorldQuad> = Vec::with_capacity(number_limit * QUADS_PER_NUMBER);
-    for wire in wires.iter().take(number_limit) {
+    let mut digits: Vec<WorldQuad> = Vec::with_capacity(number_budget.min(MAX_NUMBERS * 8));
+    for wire in &wires {
+        if digits.len() >= number_budget {
+            break;
+        }
+        let before = digits.len();
         push_number(&mut digits, wire, pixel, depth);
+        if digits.len() > number_budget {
+            // 整个数字都放不下就停，不画半个字。
+            digits.truncate(before);
+            break;
+        }
     }
     if !digits.is_empty() {
         let _ = event.draw.quads(&digits);
