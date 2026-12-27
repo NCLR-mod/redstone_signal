@@ -9,8 +9,9 @@
 //!   * 通电越高越亮：0 级压成暗红，1 级从深红起步，一级一级变亮，15 级是鲜红。
 //!
 //! 数字是"躺"在电缆上的像素字：自带的 5×7 点阵按方块贴图的像素格铺成一片平贴
-//! 在电缆面上的白色四边形（和参考图里印在红石上的 0/1 一样），不立起来。字的
-//! "上"指向远离镜头的方向，所以从哪一侧看过去都是正的。
+//! 在电缆面上的白色四边形（和参考图里印在红石上的 0/1 一样），不立起来。字的方向
+//! 固定在世界里、不随镜头转动：沿红石线本身的走向摆正（东西向的线字沿 +X 读、
+//! 南北向的线字旋转 90° 沿 +Z 读），居中钉在每格方块中心。
 
 use mod_api::{ClientHost, SubmitCustomGeometryEvent, WorldDepth, WorldQuad};
 
@@ -75,14 +76,14 @@ pub fn draw(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
     }
     // 字号：每个字体像素占多少格（原版一个方块贴图 16 像素，1/16 就是一个贴图像素）。
     let pixel = match host.setting_choice("size").unwrap_or(1) {
-        0 => 0.85 / 16.0,
-        2 => 1.3 / 16.0,
-        _ => 1.0 / 16.0,
+        0 => 0.55 / 16.0,
+        2 => 0.9 / 16.0,
+        _ => 0.7 / 16.0,
     };
     let number_limit = MAX_NUMBERS.min(budget / QUADS_PER_NUMBER);
     let mut digits: Vec<WorldQuad> = Vec::with_capacity(number_limit * QUADS_PER_NUMBER);
     for wire in wires.iter().take(number_limit) {
-        push_number(&mut digits, wire, camera, pixel, depth);
+        push_number(&mut digits, wire, pixel, depth);
     }
     if !digits.is_empty() {
         let _ = event.draw.quads(&digits);
@@ -267,13 +268,11 @@ fn rects(rows: &[u8; 7]) -> Vec<(u8, u8, u8, u8)> {
 }
 
 /// 把一格红石线的信号值（0～15）作为平贴的白色像素字铺在电缆接头上。
-fn push_number(
-    quads: &mut Vec<WorldQuad>,
-    wire: &Wire,
-    camera: [f64; 3],
-    pixel: f64,
-    depth: WorldDepth,
-) {
+///
+/// 数字平躺、钉在方块中心，朝向固定在世界坐标里：有东西向连接就顺着 X 轴摆
+/// （字顶朝北、从左往西读到东）；否则（南北向的线或孤立的点）旋转 90° 顺着 Z 轴摆
+/// （字顶朝东、从北往南读）。和镜头位置无关，转视角时数字不会跟着转。
+fn push_number(quads: &mut Vec<WorldQuad>, wire: &Wire, pixel: f64, depth: WorldDepth) {
     let power = wire.power.min(15);
     let tens = power / 10;
     let ones = power % 10;
@@ -287,20 +286,15 @@ fn push_number(
     let cz = wire.pos[2] as f64 + 0.5;
     let y = wire.pos[1] as f64 + Y_TEXT;
 
-    // 文字方向：'上'指向远离镜头的水平方向（镜头→线的方向），'右'是它的右手边。
-    // 这样不论从哪一侧俯看，数字都是正着的，而且始终平躺在地上。
-    let mut fx = cx - camera[0];
-    let mut fz = cz - camera[2];
-    let len = (fx * fx + fz * fz).sqrt();
-    if len < 1e-4 {
-        fx = 0.0;
-        fz = -1.0;
+    // sides: [north, east, south, west]，0=无连接。
+    let east_west = wire.sides[1] > 0 || wire.sides[3] > 0;
+    let (ux, uz, rx, rz) = if east_west {
+        // 沿 X 轴：上=北(-Z)，右=东(+X)。
+        (0.0, -1.0, 1.0, 0.0)
     } else {
-        fx /= len;
-        fz /= len;
-    }
-    let (ux, uz) = (fx, fz);
-    let (rx, rz) = (-fz, fx);
+        // 沿 Z 轴：上=东(+X)，右=南(+Z)。
+        (1.0, 0.0, 0.0, 1.0)
+    };
 
     let corner = |dx: f64, du: f64| -> [f64; 3] {
         [cx + (rx * dx + ux * du) * pixel, y, cz + (rz * dx + uz * du) * pixel]
