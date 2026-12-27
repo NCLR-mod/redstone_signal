@@ -4,13 +4,31 @@
 //! `client_block_states` 批量读一片立方区域，把 id 换成 `BlockState`，解析出
 //! `power` 与四个连接方向，缓存成一张"哪一格有线、几级、往哪连"的表。
 //!
-//! 节奏分两档：全量重扫（玩家挪动了、过了 1 秒、换了半径）只做一次批量读；
-//! 已经找到的那些红石线每 0.1 秒单独重读一遍，电路一变颜色、数字马上就跟着变。
+//! 节奏分三档：方块一变（`client_block_changed`）马上置脏、下一 tick 就全量重扫，
+//! 放下去的红石立刻变成电缆；没变化时每 0.5 秒兜底全量重扫一次（换区、切维度、
+//! 区块重载都能自己恢复）；已找到的红石线每 0.05 秒单独重读一遍，信号一变颜色
+//! 数字立刻就跟着变。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use mod_api::ClientHost;
+
+/// 有方块变化，下一次 tick 应当立刻全量重扫。
+static DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// 钩子（`client_block_changed` / 区块载入卸载）里调：标记"该重扫了"。
+pub fn mark_dirty() {
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
+/// 全量重扫的最短间隔：红石时钟高频抖动时，别每 tick 都扫一整片。
+const FULL_GAP_MS: u64 = 40;
+/// 没变化时的兜底全量重扫间隔。
+const FULL_IDLE_MS: u64 = 500;
+/// 已找到的红石线重读间隔。
+const INC_MS: u64 = 50;
 
 /// 电缆最多画多少格：不往实际上限（4096 个四边形）上撞，留足数字与背景的余量。
 pub const MAX_CABLE: usize = 200;
@@ -89,6 +107,7 @@ pub fn tick(host: &mut dyn ClientHost) {
         cache.full_done = false;
         cache.last_full = 0;
         cache.last_read = 0;
+        DIRTY.store(false, Ordering::Relaxed);
         return;
     }
     let Some(player) = host.local_player() else {
@@ -103,6 +122,7 @@ pub fn tick(host: &mut dyn ClientHost) {
         _ => 12,
     };
     let now = host.millis();
+    let dirty = DIRTY.swap(false, Ordering::Relaxed);
     let anchor = [
         at[0].floor() as i32,
         at[1].floor() as i32,
@@ -115,11 +135,17 @@ pub fn tick(host: &mut dyn ClientHost) {
         let moved = (anchor[0] - cache.anchor[0]).abs() > 2
             || (anchor[1] - cache.anchor[1]).abs() > 2
             || (anchor[2] - cache.anchor[2]).abs() > 2;
-        let full = !cache.full_done
+        let gap_ok = now.saturating_sub(cache.last_full) >= FULL_GAP_MS;
+        let full = (dirty && gap_ok)
+            || !cache.full_done
             || cache.radius != radius
             || moved
-            || now.saturating_sub(cache.last_full) >= 1000;
-        let due = full || now.saturating_sub(cache.last_read) >= 100;
+            || now.saturating_sub(cache.last_full) >= FULL_IDLE_MS;
+        if dirty && !full {
+            // 这一 tick 不扫，但下个 tick 还要接着扫。
+            DIRTY.store(true, Ordering::Relaxed);
+        }
+        let due = full || now.saturating_sub(cache.last_read) >= INC_MS;
         if !due {
             return;
         }

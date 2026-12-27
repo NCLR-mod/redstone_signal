@@ -18,7 +18,8 @@ mod draw;
 mod wires;
 
 use mod_api::{
-    ClientHost, ClientTickPostEvent, Hooks, Registrar, RegistrationContext, SettingSpec,
+    ClientBlockChangedEvent, ClientChunkLoadEvent, ClientChunkUnloadEvent, ClientHost,
+    ClientTickPostEvent, Hooks, Registrar, RegistrationContext, SettingSpec,
     SubmitCustomGeometryEvent,
 };
 
@@ -38,12 +39,12 @@ impl Hooks for RedstoneSignal {
         );
         let _ = r.register_setting(
             SettingSpec::toggle("numbers", "显示信号数字", true).tooltip(
-                "在每格红石线上写它的信号强度（0～15），字用游戏自带的字体、带原版名牌那种深色底。关掉只留电缆。",
+                "在每格红石线上画它的信号强度（0～15）：白色游戏字体、直接压在电缆接头上，像参考图那样。关掉只留电缆。",
             ),
         );
         let _ = r.register_setting(
             SettingSpec::choice("size", "数字大小", ["小", "中", "大"], 1).tooltip(
-                "信号数字的大小。数字按名字牌那样始终面向镜头，并且离远了也不会变小，站在远处也读得出来。",
+                "信号数字的字号（小 1.1 倍、中 1.6 倍、大 2.2 倍名字牌字号），数字按名字牌那样面向镜头、贴在线上面。",
             ),
         );
         let _ = r.register_setting(
@@ -61,6 +62,38 @@ impl Hooks for RedstoneSignal {
     /// 每个客户端 tick：按玩家位置刷新那片区域里的红石线。
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
         wires::tick(host);
+    }
+
+    /// 红石线本身的状态一变（放下、拆掉、通电等级或连接方向改变），立刻置脏，
+    /// 下一 tick 就重扫并刷新电缆：放下去的红石不会等 1 秒才变材质。
+    fn client_block_changed(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ClientBlockChangedEvent<'_>,
+    ) {
+        let wire = |state: mod_api::BlockState| {
+            state.block().id(host) == "minecraft:redstone_wire"
+        };
+        if wire(event.old) || wire(event.new) {
+            wires::mark_dirty();
+        }
+    }
+
+    /// 区块载入 / 卸载：这一片可能多了或少了红石线，置脏让下一 tick 重扫。
+    fn client_chunk_load(
+        &self,
+        _host: &mut dyn ClientHost,
+        _event: &mut ClientChunkLoadEvent<'_>,
+    ) {
+        wires::mark_dirty();
+    }
+
+    fn client_chunk_unload(
+        &self,
+        _host: &mut dyn ClientHost,
+        _event: &mut ClientChunkUnloadEvent<'_>,
+    ) {
+        wires::mark_dirty();
     }
 
     /// 每帧世界几何：把缓存的电缆与数字画出来。

@@ -8,8 +8,8 @@
 //!   * 每格中心一个稍大的方接头，四个方向各铺半格，`up` 再补一段竖起来的线；
 //!   * 通电越高线芯越亮，`power=0` 压成暗红 —— 一眼看出哪段没电。
 //!
-//! 数字走 `WorldDrawContext::text`：游戏字体、面向镜头、带名牌那种深色底，
-//! 并且 `scale_with_distance`，离远了也不缩成一个小点。
+//! 数字走 `WorldDrawContext::text`：白色游戏字体、面向镜头、不带黑底、不随距离
+//! 缩小，字的下沿压在电缆接头上，像参考图那样直接画在红石上。
 
 use mod_api::{ClientHost, SubmitCustomGeometryEvent, WorldDepth, WorldQuad, WorldText};
 
@@ -55,22 +55,24 @@ pub fn draw(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
     if !host.setting_bool("numbers").unwrap_or(true) {
         return;
     }
+    // 字号按名字牌字号（1.0）的倍数：1.6 倍约 0.36 格高，和参考图里 0/1 压在电缆上一样大小。
     let scale = match host.setting_choice("size").unwrap_or(1) {
-        0 => 0.30,
-        2 => 0.65,
-        _ => 0.45,
+        0 => 1.1,
+        2 => 2.2,
+        _ => 1.6,
     };
+    // 文字是面向镜头的竖牌，9 个字体像素高、以给定点为中心：把字的下沿放在电缆面上
+    // （y + 0.03），中心往上抬半个行高，数字就"立"在每格电缆的接头上，不再飘在半空、
+    // 也不带黑底、不随距离缩小。
+    let lift = 0.03 + 0.1125 * f64::from(scale);
     // 近的写数字，远的只留电缆。
     for wire in wires.iter().take(MAX_NUMBERS) {
         let at = [
             wire.pos[0] as f64 + 0.5,
-            wire.pos[1] as f64 + 0.30,
+            wire.pos[1] as f64 + lift,
             wire.pos[2] as f64 + 0.5,
         ];
-        let text = WorldText::new(at, wire.power.to_string(), text_color(wire.power), depth)
-            .scale(scale)
-            .scale_with_distance()
-            .background();
+        let text = WorldText::new(at, wire.power.to_string(), 0xFFFF_FFFF, depth).scale(scale);
         let _ = event.draw.text(&text);
     }
 }
@@ -203,15 +205,6 @@ fn colors(power: u8) -> (u32, u32) {
     let outer = mix(0x00_86_10_10, 0x00_BE_18_18, t);
     let core = mix(0x00_E0_28_28, 0x00_FF_44_44, t);
     (0xFF00_0000 | outer, 0xFF00_0000 | core)
-}
-
-/// 数字：0 级用浅灰，通电的用白字（和参考图一致，白字压在深色底上）。
-fn text_color(power: u8) -> u32 {
-    if power == 0 {
-        0xFFD0_D0D0
-    } else {
-        0xFFFF_FFFF
-    }
 }
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {

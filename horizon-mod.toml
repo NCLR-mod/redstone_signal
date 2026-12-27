@@ -1,7 +1,7 @@
 id = "redstone_signal"
 name = "红石信号"
-version = "1.0.0"
-description = "红石信号：把红石线画成红色电缆（未通电暗红、通电由暗到亮），并在每一段线上用游戏字体显示 0～15 的信号强度数字。纯客户端读方块状态，不改服务端、不改世界，可调显示半径、数字大小与是否穿墙可见。"
+version = "1.0.1"
+description = "红石信号 1.0.1：把红石线画成红色电缆（未通电暗红、通电由暗到亮），并在每一格线上用白色游戏字体直接画 0～15 的信号强度数字。1.0.1：监测方块变化，放下红石立刻显示成电缆；数字去掉黑底、不再随距离缩小，字号放大并贴在电缆上。1.0.0：电缆、数字、可调半径/字号/穿墙。"
 authors = ["NCLR mods"]
 api = "0.2"
 side = "client"
@@ -9,5 +9,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 64
 
 [wasm]
-sha512 = "8440734957cec83a821ef39ffc7032e66e825c338fcf0b2a496d1afbfc3e49b07c02576d0379f7412a09d73ada4e55fa86c767b8b7e6a145f790b1ba85cf675f"
+sha512 = "d63a212e9bebe6b55b490eabac81ab0f568b04bbff9ac78586d49e1f4ea58ddffd550e0e8bb68ab082d8829e0b9d2696cd4b392a948484f224a56a169db7ed4e"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
