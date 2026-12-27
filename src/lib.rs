@@ -18,9 +18,8 @@ mod draw;
 mod wires;
 
 use mod_api::{
-    ClientBlockChangedEvent, ClientChunkLoadEvent, ClientChunkUnloadEvent, ClientHost,
-    ClientTickPostEvent, Hooks, Registrar, RegistrationContext, SettingSpec,
-    SubmitCustomGeometryEvent,
+    ClientBlockChangedEvent, ClientHost, ClientTickPostEvent, Hooks, Registrar,
+    RegistrationContext, SettingSpec, SubmitCustomGeometryEvent,
 };
 
 /// 模组 id，与 `horizon-mod.toml` 的 `id` 一致。
@@ -64,8 +63,8 @@ impl Hooks for RedstoneSignal {
         wires::tick(host);
     }
 
-    /// 红石线本身的状态一变（放下、拆掉、通电等级或连接方向改变），立刻置脏，
-    /// 下一 tick 就重扫并刷新电缆：放下去的红石不会等 1 秒才变材质。
+    /// 红石线本身的状态一变（放下、拆掉、通电等级或连接方向改变），记下位置，
+    /// 下一 tick 只定向重读那一格和相邻几格：放下去的红石立刻变电缆，也不用重扫整片。
     fn client_block_changed(
         &self,
         host: &dyn ClientHost,
@@ -75,25 +74,8 @@ impl Hooks for RedstoneSignal {
             state.block().id(host) == "minecraft:redstone_wire"
         };
         if wire(event.old) || wire(event.new) {
-            wires::mark_dirty();
+            wires::note_changed([event.pos.x, event.pos.y, event.pos.z]);
         }
-    }
-
-    /// 区块载入 / 卸载：这一片可能多了或少了红石线，置脏让下一 tick 重扫。
-    fn client_chunk_load(
-        &self,
-        _host: &mut dyn ClientHost,
-        _event: &mut ClientChunkLoadEvent<'_>,
-    ) {
-        wires::mark_dirty();
-    }
-
-    fn client_chunk_unload(
-        &self,
-        _host: &mut dyn ClientHost,
-        _event: &mut ClientChunkUnloadEvent<'_>,
-    ) {
-        wires::mark_dirty();
     }
 
     /// 每帧世界几何：把缓存的电缆与数字画出来。
